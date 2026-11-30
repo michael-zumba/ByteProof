@@ -26,6 +26,7 @@ from .licensing import (
     activate_service_license,
     delete_license_data,
     get_license_info,
+    get_stale_service_license_info,
 )
 from .settings import SUPPORT_EMAIL, developer_emails
 
@@ -92,8 +93,23 @@ def activate_with_key(value: str) -> dict[str, Any]:
             "error": legacy.get("error") or "Invalid license key.",
         }
 
+    previous_machine_fp = ""
+    stale = get_stale_service_license_info(require_local_identity=False)
+    if stale is not None:
+        stale_key = " ".join(str(stale.get("purchase_key") or "").split()).upper()
+        entered_key = " ".join(value.split()).upper()
+        if stale_key and stale_key == entered_key:
+            previous_machine_fp = str(stale.get("machine_fp") or "")
+
     try:
-        result = license_api.activate_key(value, label=_machine_label())
+        if previous_machine_fp:
+            result = license_api.activate_key(
+                value,
+                label=_machine_label(),
+                previous_machine_fingerprint=previous_machine_fp,
+            )
+        else:
+            result = license_api.activate_key(value, label=_machine_label())
     except license_api.LicenseApiError as exc:
         return {"ok": False, "error": str(exc)}
     return _store_service_result(
@@ -151,17 +167,16 @@ def validate_license_remote() -> dict[str, Any]:
     A network failure is reported as ``ok: False`` but never locks a working
     license; only an explicit revocation does.
     """
+    migration = migrate_to_stable_fingerprint()
+    if migration is not None and not migration.get("ok"):
+        return migration
+
     info = get_license_info()
     if info.get("status") != "licensed":
         return {"ok": False, "error": "No active license found on this computer."}
 
     provider = info.get("provider", "")
     if provider == "stripe":
-        # A licence bound before the fingerprint was made stable is moved to
-        # the stable identity here, silently: this is the moment the network
-        # is there and the customer is not being asked for anything.
-        migrate_to_stable_fingerprint()
-        info = get_license_info()
         key = info.get("purchase_key") or ""
         if not key:
             return {"ok": True, "provider": provider}
@@ -204,15 +219,24 @@ def validate_license_remote() -> dict[str, Any]:
                 "error": result.get("error")
                 or "This license is not valid on this computer.",
             }
-        return {"ok": True, "status": "valid"}
+        return {
+            "ok": True,
+            "status": "valid",
+            "recovered": bool(migration and migration.get("ok")),
+        }
 
     # Developer, legacy signed, and retired Polar records are all local-only
     # now; nothing to check online.
     return {"ok": True, "provider": provider}
 
 
+def license_needs_recovery() -> bool:
+    """Whether a genuine licence exists but its device binding is stale."""
+    return get_stale_service_license_info() is not None
+
+
 def migrate_to_stable_fingerprint() -> dict[str, Any] | None:
-    """Re-bind a stored licence to the stable machine identity.
+    """Move a licence's registered seat to the stable machine identity.
 
     ByteProof's licence fingerprint used to include the machine's first
     network interface and its hostname, so a VPN, a new adapter, a virtual
@@ -224,46 +248,54 @@ def migrate_to_stable_fingerprint() -> dict[str, Any] | None:
 
     The licence is re-activated against the stable fingerprint and the old
     seat is released, so nothing is used up and the customer never sees it.
-    Returns None when there is nothing to move or the service cannot be
-    reached; the licence keeps working either way.
+    Returns None when there is nothing to move, ``ok: True`` after a move, or
+    ``ok: False`` with a user-readable error when the service cannot complete
+    the move. The local licence is never deleted by a failed repair.
     """
-    from .licensing import (
-        _get_machine_fingerprint,
-        _legacy_machine_fingerprint,
-    )
+    from .licensing import _get_machine_fingerprint
 
     info = get_license_info()
-    if info.get("status") != "licensed" or info.get("provider") != "stripe":
-        return None
-    stored = str(info.get("machine_fp") or "")
+    if info.get("status") == "licensed":
+        if info.get("provider") != "stripe":
+            return None
+        stored = str(info.get("machine_fp") or "")
+        key = str(info.get("purchase_key") or "").strip()
+    else:
+        stale = get_stale_service_license_info()
+        if stale is None:
+            return None
+        stored = str(stale.get("machine_fp") or "")
+        key = str(stale.get("purchase_key") or "").strip()
+
     stable = _get_machine_fingerprint()
     if not stored or stored == stable:
         return None
-    if stored != _legacy_machine_fingerprint():
-        # Bound to some other identity: not ours to move.
-        return None
-    key = str(info.get("purchase_key") or "").strip()
     if not key:
         return None
     try:
-        result = license_api.activate_key(key, label=_machine_label())
-    except license_api.LicenseApiError:
-        return None
-    except Exception:
-        return None
+        result = license_api.activate_key(
+            key,
+            label=_machine_label(),
+            previous_machine_fingerprint=stored,
+        )
+    except license_api.LicenseApiError as exc:
+        return {"ok": False, "error": str(exc)}
+    except Exception as exc:
+        return {"ok": False, "error": f"Licence repair failed: {exc}"}
     if not result or result.get("ok") is False:
-        return None
+        return {
+            "ok": False,
+            "error": result.get("error") or "The licence seat could not be moved.",
+        }
     stored_result = activate_service_license(
         result, purchase_key=str(result.get("key") or key)
     )
     if not stored_result.get("valid"):
-        return None
-    try:
-        # Free the seat the old value took; the customer should not pay for
-        # the machine's network identity having changed.
-        license_api.deactivate_key(key, stored)
-    except Exception:
-        pass
+        return {
+            "ok": False,
+            "error": stored_result.get("error")
+            or "The repaired licence could not be stored.",
+        }
     return {
         "ok": True,
         "migrated": True,

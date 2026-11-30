@@ -204,15 +204,20 @@ def _secure_store_delete() -> None:
         pass
 
 
-def _load_license_data() -> dict[str, Any] | None:
+def _read_license_file() -> dict[str, Any] | None:
+    """Read only the licence file, without consulting the OS store."""
     path = _get_license_path()
     if not os.path.exists(path):
-        return _secure_store_load_fallback()
+        return None
     try:
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
     except (json.JSONDecodeError, OSError):
-        return _secure_store_load_fallback()
+        return None
+
+
+def _load_license_data() -> dict[str, Any] | None:
+    return _read_license_file() or _secure_store_load_fallback()
 
 
 def _save_license_data(data: dict[str, Any]) -> None:
@@ -500,6 +505,68 @@ def _validated_license_data() -> dict[str, Any] | None:
     fallback = _secure_store_load_fallback()
     if fallback:
         return _validate(fallback)
+    return None
+
+
+def get_stale_service_license_info(
+    *, require_local_identity: bool = True
+) -> dict[str, Any] | None:
+    """Return a genuine service licence that only fails its device binding.
+
+    This is deliberately separate from :func:`_validated_license_data`: the
+    app must not unlock from a copied licence file. It gives the startup
+    recovery path just enough signed evidence to ask the service to move the
+    old registered seat to this computer's current stable identity.
+    """
+    file_data = _read_license_file()
+    secure_data = _secure_store_load_fallback()
+    candidates: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    if file_data is not None:
+        if require_local_identity:
+            if secure_data is not None:
+                candidates.append((file_data, secure_data))
+        else:
+            # An explicit purchase-key entry is itself the customer's
+            # authority to move a seat. The silent startup path is stricter:
+            # a file copied in isolation needs the matching OS-store copy.
+            candidates.append((file_data, file_data))
+    if secure_data is not None:
+        candidates.append((secure_data, secure_data))
+
+    for data, local_identity in candidates:
+        if not isinstance(data, dict) or data.get("provider") != "stripe":
+            continue
+        purchase_key = str(data.get("purchase_key") or "").strip()
+        signed_key = str(data.get("key") or "").strip()
+        if not purchase_key or not signed_key:
+            continue
+        if not isinstance(local_identity, dict) or any(
+            str(data.get(field) or "") != str(local_identity.get(field) or "")
+            for field in ("provider", "key", "purchase_key", "machine_fp")
+        ):
+            # A copied or edited licence file has no matching OS credential
+            # entry on the new computer, so it may not move the original
+            # customer's seat by itself.
+            continue
+        checked = validate_license_key(signed_key)
+        if not checked.get("valid"):
+            continue
+        signed_fp = str(checked.get("machine_fp") or "")
+        stored_fp = str(data.get("machine_fp") or "")
+        if not signed_fp or (stored_fp and stored_fp != signed_fp):
+            # The editable copy cannot substitute a different machine than
+            # the one named inside the server-signed licence.
+            continue
+        if signed_fp in {
+            _get_machine_fingerprint(),
+            _legacy_machine_fingerprint(),
+        }:
+            continue
+        return {
+            "purchase_key": purchase_key,
+            "machine_fp": signed_fp,
+            "email": str(data.get("email") or checked.get("email") or ""),
+        }
     return None
 
 

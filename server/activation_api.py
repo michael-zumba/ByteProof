@@ -94,6 +94,7 @@ class ActivateRequest(BaseModel):
     key: str = ""
     session_id: str = ""
     machine_fingerprint: str = ""
+    previous_machine_fingerprint: str = ""
     label: str = "ByteProof"
 
 
@@ -448,8 +449,13 @@ def create_app(
                     "valid. Contact support if you think this is a mistake."
                 ),
             )
+        previous_machine_fp = req.previous_machine_fingerprint.strip()
         ok, _error, count = store.register_activation(
-            key, machine_fp, req.label, license["device_limit"]
+            key,
+            machine_fp,
+            req.label,
+            license["device_limit"],
+            previous_machine_fp=previous_machine_fp,
         )
         if not ok:
             limit = license["device_limit"]

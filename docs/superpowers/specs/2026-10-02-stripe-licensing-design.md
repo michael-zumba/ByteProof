@@ -90,7 +90,7 @@ same signed key without consuming a slot.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| POST | `/api/byteproof/activate` | `{key, machine_fingerprint, label}` → `{license_key, email, device_count, device_limit}` |
+| POST | `/api/byteproof/activate` | `{key, machine_fingerprint, previous_machine_fingerprint?, label}` → `{license_key, email, device_count, device_limit}` |
 | POST | `/api/byteproof/validate` | `{key, machine_fingerprint}` → `{ok, valid, revoked, device_count}` |
 | POST | `/api/byteproof/deactivate` | `{key, machine_fingerprint}` → `{ok}` |
 | POST | `/api/byteproof/portal/request` | `{email}` → always `{ok}`; emails a magic link when a license exists |
@@ -116,6 +116,11 @@ revoke/restore, re-send key email. A `scripts/license_admin.py` CLI wraps it.
   successful online check, so a revoked or released licence stops working.
 - **Offline behaviour**: the signed key validates offline (signature +
   fingerprint); a failed online check never locks a working license.
+- **Atomic identity repair**: if the optional previous fingerprint is already
+  registered for the same key, activation replaces that seat with the new
+  fingerprint in one transaction. This repairs pre-2.4.1 network-based
+  fingerprints even when both seats are occupied, without raising the device
+  count. An unknown previous fingerprint cannot bypass the normal limit.
 - **Portal**: tokens are random 32-byte values, stored hashed, 30-minute
   expiry, single use per action. `request` never reveals whether an email is
   known.

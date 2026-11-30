@@ -24,7 +24,7 @@ Stripe refund / chargeback --> key revoked on the next online check
 | Method | Path | Purpose |
 | --- | --- | --- |
 | POST | `/api/byteproof/stripe-webhook` | Stripe fulfilment and revocation |
-| POST | `/api/byteproof/activate` | Register this computer (key, or `session_id` from a checkout link) |
+| POST | `/api/byteproof/activate` | Register this computer (key, or `session_id` from a checkout link); optionally move a registered `previous_machine_fingerprint` atomically |
 | POST | `/api/byteproof/validate` | Is this licence good on this computer? |
 | POST | `/api/byteproof/deactivate` | Free this computer's slot |
 | POST | `/api/byteproof/portal/request` | Email a licence-portal magic link |
@@ -53,6 +53,13 @@ Stripe refund / chargeback --> key revoked on the next online check
 Emails are best-effort: a delivery failure never blocks a sale or an
 activation, and the key is always shown on the thank-you page and in the
 portal.
+
+`activate` accepts an optional `previous_machine_fingerprint`. When that
+fingerprint is already registered for the same key, the service replaces that
+row in one SQLite transaction and signs the licence for the new fingerprint.
+The device count is unchanged, so a machine-identity repair works even when
+both seats are occupied. An unregistered previous fingerprint cannot bypass
+the device limit.
 
 ## Local development
 

@@ -6,6 +6,9 @@
 #   ./build_macos.sh arm64      # Apple Silicon
 #   ./build_macos.sh x86_64     # Intel (cross-compiled from Apple Silicon)
 #
+# Set BYTEPROOF_SKIP_NOTARIZE=1 for a local beta build. The app and DMG are
+# still Developer ID signed, but neither is submitted to the Apple notary.
+#
 # The x86_64 build requires a dedicated x86_64 Python virtual environment:
 #
 #   arch -x86_64 /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 -m venv .venv_x86
@@ -203,16 +206,21 @@ if [ -n "$DEV_ID" ]; then
     echo "Signing installer with Apple Developer ID..."
     codesign --force --options runtime --timestamp --sign "$DEV_ID" "$THIS_DIR/$DMG_NAME"
 
-    echo ""
-    echo "Notarizing installer with Apple notary service..."
-    xcrun notarytool submit "$THIS_DIR/$DMG_NAME" \
-        --keychain-profile "${BYTEPROOF_NOTARY_PROFILE:-ByteProof-Notary}" \
-        --keychain "${BYTEPROOF_NOTARY_KEYCHAIN:-$HOME/Library/Keychains/login.keychain-db}" \
-        --wait
+    if [ "${BYTEPROOF_SKIP_NOTARIZE:-}" = "1" ]; then
+        echo ""
+        echo "Notarisation skipped for the local beta DMG."
+    else
+        echo ""
+        echo "Notarizing installer with Apple notary service..."
+        xcrun notarytool submit "$THIS_DIR/$DMG_NAME" \
+            --keychain-profile "${BYTEPROOF_NOTARY_PROFILE:-ByteProof-Notary}" \
+            --keychain "${BYTEPROOF_NOTARY_KEYCHAIN:-$HOME/Library/Keychains/login.keychain-db}" \
+            --wait
 
-    echo ""
-    echo "Stapling notarization ticket to installer..."
-    xcrun stapler staple "$THIS_DIR/$DMG_NAME"
+        echo ""
+        echo "Stapling notarization ticket to installer..."
+        xcrun stapler staple "$THIS_DIR/$DMG_NAME"
+    fi
 fi
 
 echo ""

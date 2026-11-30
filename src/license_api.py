@@ -84,16 +84,20 @@ def machine_fingerprint() -> str:
     return _get_machine_fingerprint()
 
 
-def activate_key(key: str, label: str = "") -> dict[str, Any]:
-    """Register this computer for a license key."""
-    return _post(
-        "/api/byteproof/activate",
-        {
-            "key": key.strip(),
-            "machine_fingerprint": machine_fingerprint(),
-            "label": label or "ByteProof",
-        },
-    )
+def activate_key(
+    key: str,
+    label: str = "",
+    previous_machine_fingerprint: str = "",
+) -> dict[str, Any]:
+    """Register this computer, optionally moving an old registered identity."""
+    payload = {
+        "key": key.strip(),
+        "machine_fingerprint": machine_fingerprint(),
+        "label": label or "ByteProof",
+    }
+    if previous_machine_fingerprint:
+        payload["previous_machine_fingerprint"] = previous_machine_fingerprint
+    return _post("/api/byteproof/activate", payload)
 
 
 def activate_session(session_id: str, label: str = "") -> dict[str, Any]:

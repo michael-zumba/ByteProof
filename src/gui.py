@@ -79,6 +79,7 @@ from .activation import (
     activate_with_key,
     apply_remote_validation,
     deactivate_license,
+    license_needs_recovery,
     register_url_scheme,
     validate_license_remote,
 )
@@ -6203,7 +6204,7 @@ class ProofreaderApp(QMainWindow):
             pass
 
     def _check_trial_status_at_startup(self) -> None:
-        if is_licensed():
+        if is_licensed() or license_needs_recovery():
             return
         trial = get_trial_status(ensure_trial_started())
         if trial["in_trial"] and 0 < trial["days_left"] <= 3:
@@ -6221,7 +6222,7 @@ class ProofreaderApp(QMainWindow):
 
     def _validate_license_at_startup(self) -> None:
         """Best-effort server validation, mirroring VoiceInk's validate flow."""
-        if not is_licensed():
+        if not is_licensed() and not license_needs_recovery():
             return
         worker = LicenseValidationWorker()
         self._license_validation_worker = worker
@@ -6279,6 +6280,19 @@ class ProofreaderApp(QMainWindow):
         outcome = apply_remote_validation(result)
         kind = outcome["kind"]
         if kind == "none":
+            if result.get("recovered"):
+                self._update_proofread_button()
+                dialog = getattr(self, "_active_settings_dialog", None)
+                refresh_licence = getattr(dialog, "_refresh_license_tab", None)
+                if callable(refresh_licence):
+                    refresh_licence()
+                refresh_gated = getattr(dialog, "refresh_license_gated_rows", None)
+                if callable(refresh_gated):
+                    refresh_gated()
+                self._show_toast(
+                    "Your existing licence was restored on this computer.",
+                    kind="success",
+                )
             return
         if kind in ("revoked", "deactivated"):
             # The local copy is already gone; the app is back on trial/free

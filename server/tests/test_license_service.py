@@ -183,6 +183,94 @@ def test_two_computers_then_limit_and_deactivation_frees_a_slot(
     assert replacement.json()["device_count"] == 2
 
 
+def test_a_full_licence_can_atomically_rebind_an_existing_seat(
+    client: TestClient,
+    signing_key: rsa.RSAPrivateKey,
+    settings: Settings,
+) -> None:
+    """Changing a machine's fingerprint must move one seat, not need a spare.
+
+    ByteProof 2.4.0 and earlier included the network identity in the
+    fingerprint. An affected customer can therefore reach the two-device
+    limit with two stale registrations for the same computer. Replacing the
+    registered old identity atomically repairs that state without ever
+    exceeding the limit or requiring support to free both seats.
+    """
+    key = fulfil(client)
+    for machine in ("machine-a", "machine-b"):
+        response = client.post(
+            "/api/byteproof/activate",
+            json={"key": key, "machine_fingerprint": machine},
+        )
+        assert response.status_code == 200
+
+    rebound = client.post(
+        "/api/byteproof/activate",
+        json={
+            "key": key,
+            "machine_fingerprint": "machine-c",
+            "previous_machine_fingerprint": "machine-a",
+            "label": "Renamed MacBook",
+        },
+    )
+    assert rebound.status_code == 200, rebound.text
+    assert rebound.json()["device_count"] == 2
+    verify_signed_key(
+        signing_key.public_key(),
+        rebound.json()["license_key"],
+        machine_fp="machine-c",
+        email="buyer@example.com",
+    )
+
+    moved_away = client.post(
+        "/api/byteproof/validate",
+        json={"key": key, "machine_fingerprint": "machine-a"},
+    ).json()
+    assert moved_away["valid"] is False
+    assert moved_away["reason"] == "not_activated"
+    assert client.post(
+        "/api/byteproof/validate",
+        json={"key": key, "machine_fingerprint": "machine-c"},
+    ).json()["valid"] is True
+
+    # The same old seat cannot be moved a second time to unlock a third
+    # machine: after the first atomic move it no longer exists.
+    repeated = client.post(
+        "/api/byteproof/activate",
+        json={
+            "key": key,
+            "machine_fingerprint": "machine-d",
+            "previous_machine_fingerprint": "machine-a",
+        },
+    )
+    assert repeated.status_code == 403
+
+    devices = LicenseStore(settings.db_path).activations(key)
+    assert {row["machine_fp"] for row in devices} == {"machine-b", "machine-c"}
+
+
+def test_unknown_previous_fingerprint_cannot_bypass_the_device_limit(
+    client: TestClient,
+) -> None:
+    key = fulfil(client)
+    for machine in ("machine-a", "machine-b"):
+        assert client.post(
+            "/api/byteproof/activate",
+            json={"key": key, "machine_fingerprint": machine},
+        ).status_code == 200
+
+    refused = client.post(
+        "/api/byteproof/activate",
+        json={
+            "key": key,
+            "machine_fingerprint": "machine-c",
+            "previous_machine_fingerprint": "not-registered",
+        },
+    )
+    assert refused.status_code == 403
+    assert "limit of 2 computers" in refused.json()["detail"]
+
+
 def test_activation_with_checkout_session_and_unpaid_rejection(
     client: TestClient,
     gateway: FakeGateway,

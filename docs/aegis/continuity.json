@@ -1,0 +1,29 @@
+{
+  "generatedAt": "2026-11-30T03:30:37Z",
+  "transportHealthy": false,
+  "mandate": {
+    "source": "/Users/zhangy6j/Python Projects/Personal/ByteMind Project/ByteProof/AGENTS.md",
+    "sha256": "f82725d3dd85d2d343dea7d337a08c13614c15a835ec4a3a6df5efef953e1fdc"
+  },
+  "continuity": {
+    "documents": {
+      "AGENTS.md": {
+        "sha256": "f82725d3dd85d2d343dea7d337a08c13614c15a835ec4a3a6df5efef953e1fdc"
+      }
+    },
+    "units": {}
+  },
+  "rebootProof": {
+    "verifiedAcrossRestart": false,
+    "note": "ByteProof is not an autonomous scheduled agent; restart durability is represented by repository files and tests."
+  },
+  "operations": {
+    "humanRequired": true,
+    "issues": [
+      "Approve production deployment of the licence service",
+      "Approve any official release, push to main, website feed update, or integration"
+    ]
+  },
+  "finance": {},
+  "claimBoundary": "This file records current operational state. It does not claim scheduler health, restart proof, commercial success, or revenue."
+}

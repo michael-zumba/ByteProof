@@ -262,12 +262,16 @@ class LicenseStore:
         machine_fp: str,
         label: str,
         device_limit: int | None,
+        previous_machine_fp: str = "",
     ) -> tuple[bool, str | None, int]:
         """Register a computer; returns (ok, error, device_count).
 
         Re-registering the same fingerprint is idempotent and never consumes
         a second slot. The limit is checked inside an IMMEDIATE transaction so
-        two simultaneous activations cannot both take the last seat.
+        two simultaneous activations cannot both take the last seat. When
+        ``previous_machine_fp`` is registered, that row is moved to the new
+        fingerprint in the same transaction; this repairs an identity change
+        without temporarily freeing a seat or exceeding the limit.
         """
         now = int(time.time())
         with self._connect() as conn:
@@ -289,6 +293,32 @@ class LicenseStore:
                     (now, label, key, machine_fp),
                 )
                 return True, None, count
+            if previous_machine_fp and previous_machine_fp != machine_fp:
+                previous = conn.execute(
+                    """
+                    SELECT 1 FROM activations
+                     WHERE key = ? AND machine_fp = ?
+                    """,
+                    (key, previous_machine_fp),
+                ).fetchone()
+                if previous:
+                    conn.execute(
+                        """
+                        UPDATE activations
+                           SET machine_fp = ?, label = ?, created_at = ?,
+                               last_seen = ?
+                         WHERE key = ? AND machine_fp = ?
+                        """,
+                        (
+                            machine_fp,
+                            label,
+                            now,
+                            now,
+                            key,
+                            previous_machine_fp,
+                        ),
+                    )
+                    return True, None, count
             if device_limit is not None and count >= device_limit:
                 return False, "device_limit", count
             conn.execute(

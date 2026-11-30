@@ -3029,6 +3029,38 @@ def test_machine_fingerprint_ignores_the_network_identity(monkeypatch) -> None:
     assert legacy_first != first
 
 
+def test_a_recovered_licence_updates_the_running_app() -> None:
+    """A silent startup repair must unlock the current session, not just disk.
+
+    The startup worker can repair a stale seat after the main window was built
+    in trial/free mode. The validation callback therefore has to refresh the
+    proofread button immediately; waiting for the next launch would still look
+    like the customer is logged out.
+    """
+    from src import gui
+
+    calls: list[tuple[str, str]] = []
+
+    class FakeApp:
+        _active_settings_dialog = None
+
+        def _update_proofread_button(self) -> None:
+            calls.append(("button", "updated"))
+
+        def _show_toast(self, message: str, *, kind: str) -> None:
+            calls.append((kind, message))
+
+    gui.ProofreaderApp._on_license_validation_result(
+        FakeApp(),
+        {"ok": True, "status": "valid", "recovered": True},
+    )
+    assert ("button", "updated") in calls
+    assert any(
+        kind == "success" and "restored" in message.lower()
+        for kind, message in calls
+    )
+
+
 def test_a_second_copy_of_the_app_refuses_to_run(monkeypatch) -> None:
     """Two watchers would fight over one selection and paste twice.
 

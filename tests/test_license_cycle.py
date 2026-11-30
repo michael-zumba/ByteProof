@@ -101,6 +101,7 @@ class _StubService:
     ) -> None:
         key = str(payload.get("key") or "").strip().upper()
         machine = str(payload.get("machine_fingerprint") or "")
+        previous = str(payload.get("previous_machine_fingerprint") or "")
         if key != self.purchase_key.upper():
             send(404, {"detail": "We could not find that license key."})
             return
@@ -112,6 +113,14 @@ class _StubService:
             return
         if machine in self.activations:
             signed = self.activations[machine]
+        elif previous and previous in self.activations:
+            # The production service replaces the old row in one transaction,
+            # so the seat count cannot rise during a repair.
+            self.activations.pop(previous)
+            signed = self.generator.generate_license_key(
+                self.email, "unlimited", machine
+            )
+            self.activations[machine] = signed
         elif len(self.activations) >= 2:
             send(
                 403,
@@ -305,6 +314,11 @@ def test_copied_and_forged_license_files_do_not_unlock(
         with open(target, "w", encoding="utf-8") as fh:
             fh.write(stored)
         assert licensing.is_licensed() is False
+        assert licensing.get_stale_service_license_info() is None
+        requests_before = len(service.requests)
+        copied = activation.validate_license_remote()
+        assert copied["ok"] is False
+        assert len(service.requests) == requests_before
 
         # A hand-edited payload with a made-up signed key must not validate.
         forged = json.loads(stored)
@@ -375,4 +389,162 @@ def test_a_licence_bound_to_the_old_fingerprint_moves_to_the_stable_one(
         assert stable in service.activations
         assert legacy not in service.activations, "the old seat was not released"
         assert licensing.get_license_info()["machine_fp"] == stable
-        assert service.deactivate_calls == 1
+        assert service.deactivate_calls == 0
+        assert any(
+            payload.get("previous_machine_fingerprint") == legacy
+            for path, payload in service.requests
+            if path == "/api/byteproof/activate"
+        )
+
+
+def test_a_stale_licence_is_rebound_even_when_both_seats_are_full(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The upgrade path must repair the customer's exact pre-2.4.1 state.
+
+    A legacy licence was activated while the computer used one network
+    identity. The identity then changed, the customer tried the key again,
+    and the same laptop occupied both seats. The new build cannot recompute
+    the old network identity, so the service must move the registered old
+    seat to the stable hardware identity atomically.
+    """
+    from src import activation, license_api, licensing
+
+    generator = _load_license_generator()
+    purchase_key = "BYTP-CYCLE-3333-3333-3333"
+    with _StubService(generator, purchase_key, "stale@example.com") as service:
+        monkeypatch.setattr(license_api, "LICENSE_API_URL", service.url)
+        _use_machine("cycle-stale", monkeypatch)
+
+        old_network_fp = "old-network-fingerprint"
+        stable = "stable-hardware-fingerprint"
+        monkeypatch.setattr(
+            licensing, "_legacy_machine_fingerprint", lambda: old_network_fp
+        )
+        monkeypatch.setattr(
+            licensing, "_get_machine_fingerprint", lambda: old_network_fp
+        )
+        monkeypatch.setattr(
+            activation, "_get_machine_fingerprint", lambda: old_network_fp
+        )
+        monkeypatch.setattr(license_api, "machine_fingerprint", lambda: old_network_fp)
+        assert activation.activate_with_key(purchase_key)["ok"]
+        with open(
+            os.path.join(licensing._get_license_path()), encoding="utf-8"
+        ) as handle:
+            stored_licence = handle.read()
+        # The OS credential-store copy is local to this machine. Normal
+        # updates preserve it; copying license.json alone does not.
+        monkeypatch.setattr(
+            licensing, "_secure_store_get", lambda: stored_licence
+        )
+
+        # This is the same laptop's earlier re-activation: it exhausted the
+        # second seat before the stable-fingerprint fix was installed.
+        other_stale = "another-stale-network-fingerprint"
+        service.activations[other_stale] = generator.generate_license_key(
+            service.email, "unlimited", other_stale
+        )
+        assert len(service.activations) == 2
+
+        # Upgraded app: the old identity cannot be recomputed because the
+        # network changed, but the hardware itself is unchanged.
+        changed_legacy = "changed-network-fingerprint"
+        monkeypatch.setattr(
+            licensing, "_legacy_machine_fingerprint", lambda: changed_legacy
+        )
+        monkeypatch.setattr(
+            licensing, "_get_machine_fingerprint", lambda: stable
+        )
+        monkeypatch.setattr(activation, "_get_machine_fingerprint", lambda: stable)
+        monkeypatch.setattr(license_api, "machine_fingerprint", lambda: stable)
+
+        assert licensing.is_licensed() is False
+        assert activation.license_needs_recovery() is True
+
+        result = activation.validate_license_remote()
+        assert result.get("ok") is True, result
+        assert result.get("recovered") is True
+        assert licensing.get_license_info()["machine_fp"] == stable
+        assert stable in service.activations
+        assert old_network_fp not in service.activations
+        assert other_stale in service.activations
+        assert len(service.activations) == 2
+        migrate_requests = [
+            payload
+            for path, payload in service.requests
+            if path == "/api/byteproof/activate"
+            and payload.get("previous_machine_fingerprint") == old_network_fp
+        ]
+        assert migrate_requests
+        assert len(migrate_requests) == 1
+
+        # Later launches validate the repaired stable licence normally and do
+        # not issue another seat move.
+        for _ in range(3):
+            assert activation.validate_license_remote()["ok"] is True
+        assert licensing.get_license_info()["machine_fp"] == stable
+        assert len(service.activations) == 2
+        assert len(
+            [
+                payload
+                for path, payload in service.requests
+                if path == "/api/byteproof/activate"
+                and payload.get("previous_machine_fingerprint")
+            ]
+        ) == 1
+
+
+def test_manual_key_reactivation_reuses_the_stale_seat_without_keychain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A typed purchase key is enough when the OS credential copy is missing.
+
+    Automatic repair requires the local credential-store copy so copying a
+    licence file cannot take over a seat. If that copy is genuinely absent,
+    the customer can still type the key they bought; the old seat is then
+    moved atomically instead of the full licence rejecting them.
+    """
+    from src import activation, license_api, licensing
+
+    generator = _load_license_generator()
+    purchase_key = "BYTP-CYCLE-4444-4444-4444"
+    with _StubService(generator, purchase_key, "manual@example.com") as service:
+        monkeypatch.setattr(license_api, "LICENSE_API_URL", service.url)
+        _use_machine("cycle-manual-repair", monkeypatch)
+
+        old_network_fp = "manual-old-network"
+        stable = "manual-stable-hardware"
+        monkeypatch.setattr(
+            licensing, "_legacy_machine_fingerprint", lambda: old_network_fp
+        )
+        monkeypatch.setattr(
+            licensing, "_get_machine_fingerprint", lambda: old_network_fp
+        )
+        monkeypatch.setattr(
+            activation, "_get_machine_fingerprint", lambda: old_network_fp
+        )
+        monkeypatch.setattr(license_api, "machine_fingerprint", lambda: old_network_fp)
+        assert activation.activate_with_key(purchase_key)["ok"]
+
+        other_stale = "manual-other-stale"
+        service.activations[other_stale] = generator.generate_license_key(
+            service.email, "unlimited", other_stale
+        )
+
+        monkeypatch.setattr(
+            licensing, "_legacy_machine_fingerprint", lambda: "changed-network"
+        )
+        monkeypatch.setattr(licensing, "_get_machine_fingerprint", lambda: stable)
+        monkeypatch.setattr(activation, "_get_machine_fingerprint", lambda: stable)
+        monkeypatch.setattr(license_api, "machine_fingerprint", lambda: stable)
+
+        assert licensing.is_licensed() is False
+        assert activation.license_needs_recovery() is False
+        repaired = activation.activate_with_key(purchase_key)
+        assert repaired["ok"] is True, repaired
+        assert licensing.get_license_info()["machine_fp"] == stable
+        assert old_network_fp not in service.activations
+        assert stable in service.activations
+        assert other_stale in service.activations
+        assert len(service.activations) == 2

@@ -7368,6 +7368,66 @@ def test_a_second_install_click_joins_the_waiting_helper(
         window.close()
 
 
+def test_notary_agreement_failure_has_an_actionable_message(tmp_path) -> None:
+    """A paid membership can still need the updated Apple agreement.
+
+    notarytool reports only a generic 403. The wrapper must identify the
+    agreement and send the owner to the account page before re-signing or
+    uploading anything.
+    """
+    import subprocess
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    xcrun = bin_dir / "xcrun"
+    xcrun.write_text(
+        "#!/bin/bash\n"
+        "echo 'Error: HTTP status code: 403. A required agreement is "
+        "missing or has expired.' >&2\n"
+        "exit 69\n"
+    )
+    xcrun.chmod(0o755)
+    app = tmp_path / "ByteProof.app"
+    app.mkdir()
+
+    result = subprocess.run(
+        [
+            "/bin/bash",
+            os.path.join(root, "scripts", "notarize.sh"),
+            str(app),
+        ],
+        env={
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "BYTEPROOF_DEV_ID": "Developer ID Application: Test (TEAMID)",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode == 2
+    assert "Developer Program License Agreement" in result.stderr
+    assert "membership can be active" in result.stderr
+    assert "https://developer.apple.com/account" in result.stderr
+
+
+def test_local_beta_flag_skips_both_app_and_dmg_notarization() -> None:
+    """BYTEPROOF_SKIP_NOTARIZE must also cover the installer disk image."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "build_macos.sh"), encoding="utf-8") as handle:
+        script = handle.read()
+
+    assert 'if [ "${BYTEPROOF_SKIP_NOTARIZE:-}" = "1" ]; then' in script
+    skip_block = script.split(
+        'if [ "${BYTEPROOF_SKIP_NOTARIZE:-}" = "1" ]; then', 1
+    )[1]
+    assert "Notarisation skipped for the local beta DMG." in skip_block
+    assert skip_block.index("else") < skip_block.index("notarytool submit")
+
+
 def test_update_result_marker_is_read_once(tmp_path) -> None:
     from src.app_version import take_update_result
 

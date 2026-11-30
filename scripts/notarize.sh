@@ -44,6 +44,29 @@ if [ ! -d "$APP_PATH" ]; then
     exit 1
 fi
 
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "$WORK_DIR"' EXIT
+
+echo "Checking Apple notary credentials and account agreement..."
+PREFLIGHT_LOG="$WORK_DIR/notary-preflight.log"
+if ! xcrun notarytool history \
+    --keychain-profile "$KEYCHAIN_PROFILE" \
+    --keychain "$KEYCHAIN" >"$PREFLIGHT_LOG" 2>&1; then
+    if grep -qi "required agreement" "$PREFLIGHT_LOG"; then
+        echo "Error: Apple is blocking notarization because the current Apple" >&2
+        echo "Developer Program License Agreement has not been accepted." >&2
+        echo "" >&2
+        echo "The paid membership can be active while notary resources remain" >&2
+        echo "blocked until the Team Agent accepts the updated agreement:" >&2
+        echo "  https://developer.apple.com/account" >&2
+        echo "" >&2
+        sed -n '1,20p' "$PREFLIGHT_LOG" >&2
+        exit 2
+    fi
+    echo "Warning: the notary preflight did not complete; submission will still be attempted." >&2
+    sed -n '1,20p' "$PREFLIGHT_LOG" >&2
+fi
+
 echo "Re-signing with Apple Developer ID: $IDENTITY"
 codesign --deep --force --options runtime --timestamp \
     --entitlements "$ENTITLEMENTS" \
@@ -51,8 +74,6 @@ codesign --deep --force --options runtime --timestamp \
 codesign --verify --deep --strict "$APP_PATH"
 
 echo "Packaging for notarization..."
-WORK_DIR="$(mktemp -d)"
-trap 'rm -rf "$WORK_DIR"' EXIT
 ZIP_PATH="$WORK_DIR/ByteProof.zip"
 ditto -c -k --keepParent "$APP_PATH" "$ZIP_PATH"
 
@@ -64,5 +85,4 @@ xcrun notarytool submit "$ZIP_PATH" \
 
 echo "Stapling the notarization ticket..."
 xcrun stapler staple "$APP_PATH"
-echo "Notarization complete."
 echo "Notarization complete."
