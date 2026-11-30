@@ -7428,6 +7428,17 @@ def test_local_beta_flag_skips_both_app_and_dmg_notarization() -> None:
     assert skip_block.index("else") < skip_block.index("notarytool submit")
 
 
+def test_release_waits_for_windows_packaging_not_the_informational_tests() -> None:
+    """A wedged informational test must not hold a completed release."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "scripts", "release.sh"), encoding="utf-8") as handle:
+        script = handle.read()
+
+    assert 'select(.name == "Windows installer (x64)")' in script
+    assert "gh run watch" not in script
+    assert "informational Windows test job is deliberately not awaited" in script
+
+
 def test_update_result_marker_is_read_once(tmp_path) -> None:
     from src.app_version import take_update_result
 

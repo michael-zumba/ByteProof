@@ -131,18 +131,39 @@ if [[ -z "$RUN_ID" ]]; then
     exit 1
 fi
 
-BUILD_OK=0
+wait_for_windows_installer() {
+    local deadline=$((SECONDS + 1800))
+    while (( SECONDS < deadline )); do
+        local row job_status job_conclusion
+        row="$(gh run view "$RUN_ID" --repo "$REPO" --json jobs \
+            --jq '.jobs[] | select(.name == "Windows installer (x64)") | [.status, (.conclusion // "")] | @tsv' \
+            2>/dev/null || true)"
+        if [[ -n "$row" ]]; then
+            IFS=$'\t' read -r job_status job_conclusion <<<"$row"
+            echo "Windows installer: ${job_conclusion:-$job_status}"
+            case "$job_conclusion" in
+                success) return 0 ;;
+                failure|cancelled|timed_out|action_required|stale) return 1 ;;
+            esac
+        fi
+        sleep 15
+    done
+    return 1
+}
+
+# The Windows packaging job depends on the macOS release gate. The separate
+# informational Windows test job is deliberately not awaited: a wedged hosted
+# runner can ignore its timeout and otherwise hold a finished release.
 for attempt in 1 2; do
-    if gh run watch "$RUN_ID" --repo "$REPO" --exit-status --interval 30; then
-        BUILD_OK=1
+    if wait_for_windows_installer; then
         break
     fi
     if [[ "$attempt" -eq 2 ]]; then
-        echo "Error: Windows build failed twice." >&2
+        echo "Error: Windows packaging did not pass twice." >&2
         echo "Fix the failure, then re-run: gh run rerun $RUN_ID --repo $REPO --failed" >&2
         exit 1
     fi
-    echo "Windows build failed; re-running once..."
+    echo "Windows packaging failed; re-running once..."
     gh run rerun "$RUN_ID" --repo "$REPO" --failed >/dev/null 2>&1 || true
     sleep 15
 done
